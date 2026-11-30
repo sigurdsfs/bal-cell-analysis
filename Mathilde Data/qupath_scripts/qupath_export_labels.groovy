@@ -47,15 +47,43 @@ import qupath.lib.objects.PathObject
 import qupath.lib.roi.ROIs
 
 def CFG = [:]
+def balScriptDir = null
 try {
-    def cfgFile = [new File(System.getProperty("user.home") + "/QuPath/v0.7/scripts", "bal_config.groovy"),
-                   new File("C:/Users/Labsfs/Desktop/Mathilde/Mathilde Data/qupath_scripts", "bal_config.groovy")]
-            .find { it.exists() }
-    if (cfgFile != null) CFG = evaluate(cfgFile) ?: [:]
+    // WHERE bal_config.groovy lives is resolved, never assumed. This file may be running
+    // from the repository, from the junction QuPath calls "scripts", or be evaluated by the
+    // dialog -- and on someone else's computer none of those is where it sits here. The old
+    // code guessed user.home + "/QuPath/v0.7/scripts" and then a literal path on the
+    // development machine, so on a computer whose QuPath user directory had been moved,
+    // every path silently reverted to an account that does not exist there.
+    def dirs = []
+    def here = (binding.hasVariable("qupath.script.file") ? binding.getVariable("qupath.script.file") : null) ?:
+            System.getProperty("qupath.script.file")
+    if (here) dirs << new File(here.toString()).getParentFile()
+    try {
+        // QuPath's OWN scripts folder, wherever the user has put it.
+        def sp = qupath.lib.gui.UserDirectoryManager.getInstance().getScriptsDirectoryPath()
+        if (sp != null) dirs << new File(sp.toString())
+    } catch (Throwable ignored) { }
+    dirs << new File(System.getProperty("user.home") + "/QuPath/v0.7/scripts")
+    def cfgFile = dirs.findResult { d ->
+        (d != null && new File(d, "bal_config.groovy").exists()) ? new File(d, "bal_config.groovy") : null
+    }
+    if (cfgFile != null) {
+        balScriptDir = cfgFile.getParentFile()
+        // bal_config.groovy cannot ask where it is; this is how it finds out.
+        BAL_CONFIG_DIR = balScriptDir.getCanonicalPath()
+        CFG = evaluate(cfgFile) ?: [:]
+    }
 } catch (Exception ignored) { }
 
 // The two halves are independent switches. BAL_EXPORT_WHAT is the older single-valued form
 // and is still honoured, so anything that set it keeps working.
+// Without bal_config, fall back to the folder two levels above the scripts, which is the
+// checkout itself wherever it happens to live. A literal path here was the developer's.
+def balRepoDir = { String rel ->
+    def d = balScriptDir?.getCanonicalFile()?.getParentFile()?.getParentFile()
+    (d != null ? new File(d, rel) : new File(rel)).getAbsolutePath().replace('\\', '/')
+}
 boolean SEG, CROPS
 if (binding.hasVariable('BAL_EXPORT_WHAT')) {
     def w = BAL_EXPORT_WHAT.toString().toUpperCase()
@@ -73,13 +101,13 @@ if (!SEG && !CROPS) {
 }
 
 def CORPUS = new File(binding.hasVariable('BAL_GT_DIR') && BAL_GT_DIR?.toString()?.trim() ? BAL_GT_DIR.toString().trim()
-        : (CFG.groundTruthDir ?: "C:/Users/Labsfs/Desktop/Mathilde/Mathilde Data/cellpose_ground_truth"))
+        : (CFG.groundTruthDir ?: balRepoDir("Mathilde Data/cellpose_ground_truth")))
 // Holds crops/ and labels.csv. Overridable so the two outputs can go to different places --
 // and so the test harness can write somewhere other than the real corpus, which it used to
 // add crops to every time it ran.
 def CLASSIFY_DIR = new File(binding.hasVariable('BAL_CLASSIFY_DIR') && BAL_CLASSIFY_DIR?.toString()?.trim()
         ? BAL_CLASSIFY_DIR.toString().trim()
-        : (CFG.balClassifyDir ?: "C:/Users/Labsfs/Desktop/Mathilde/Mathilde Data/bal_classify"))
+        : (CFG.balClassifyDir ?: balRepoDir("Mathilde Data/bal_classify")))
 double PIXEL_SIZE_UM = binding.hasVariable('BAL_PIXEL_SIZE_UM') ? BAL_PIXEL_SIZE_UM as double : (CFG.pixelSizeUm ?: 0.137)
 // Crop size around each labelled cell, in pixels at full resolution. 128 px = 17.5 um here,
 // enough context for the transformer to see the cell and its neighbours.

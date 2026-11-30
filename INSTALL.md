@@ -62,6 +62,13 @@ QuPath's own extension catalog lives under `extensions\catalogs\...` rather than
 if your network blocks it, drop the release zip next to `install.ps1` or pass
 `-ExtensionZip`, and the installer uses that instead.
 
+**If anything later names a folder you do not recognise**, run
+`qupath_check_paths.groovy` (Automate > User scripts, or `script` from the command line). It
+prints the account it is running as, where it found `bal_config.groovy`, every folder derived
+from it, both conda environments with their cellpose and torch versions, whether the
+extension loaded, which model weights are cached, and a numbered list of what to fix. It
+changes nothing and needs no project.
+
 Four things it cannot do, and lists for you at the end: restart QuPath, create the project
 and pick the image series, set the class list (it belongs to the QuPath *window*, so QuPath
 would overwrite anything written headlessly), and the one real end-to-end test — segmenting

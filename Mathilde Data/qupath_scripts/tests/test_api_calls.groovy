@@ -18,7 +18,18 @@ classes.each { alias, cls ->
     available[alias] = byName
 }
 
-def dir = new File("C:/Users/Labsfs/Desktop/Mathilde/Mathilde Data/qupath_scripts")
+// Where this harness lives, so it runs wherever the checkout is. These tests used to hold
+// an absolute path to the development machine, which is why install.ps1 skipped them on any
+// other computer: they would have failed on paths and told you nothing about the code.
+def balSelf = (binding.hasVariable("qupath.script.file") ? binding.getVariable("qupath.script.file") : null) ?:
+        System.getProperty("qupath.script.file")
+if (balSelf == null)
+    throw new IllegalStateException("Run this harness from its file, not pasted into the editor: " +
+            "it finds the scripts relative to itself.")
+def BAL_SCRIPTS = new File(balSelf.toString()).getCanonicalFile()
+        .getParentFile().getParentFile().getAbsolutePath().replace('\\', '/')
+
+def dir = new File("${BAL_SCRIPTS}")
 int problems = 0, checked = 0
 dir.listFiles().findAll { it.name.endsWith(".groovy") }.sort { it.name }.each { f ->
     def text = f.text

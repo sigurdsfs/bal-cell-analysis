@@ -20,10 +20,26 @@ import static qupath.lib.scripting.QP.*
 double COUNT_TOLERANCE = 0.05     // 5% -- models are deterministic, but ROI polygons round
 double FEATURE_TOLERANCE = 0.10   // 10% per feature median; std_intensity is the loosest at ~6%
 
-def SCRIPTS = new File("C:/Users/Labsfs/Desktop/Mathilde/Mathilde Data/qupath_scripts")
+// Where this harness lives, so it runs wherever the checkout is. These tests used to hold
+// an absolute path to the development machine, which is why install.ps1 skipped them on any
+// other computer: they would have failed on paths and told you nothing about the code.
+def balSelf = (binding.hasVariable("qupath.script.file") ? binding.getVariable("qupath.script.file") : null) ?:
+        System.getProperty("qupath.script.file")
+if (balSelf == null)
+    throw new IllegalStateException("Run this harness from its file, not pasted into the editor: " +
+            "it finds the scripts relative to itself.")
+def BAL_SCRIPTS = new File(balSelf.toString()).getCanonicalFile()
+        .getParentFile().getParentFile().getAbsolutePath().replace('\\', '/')
+def BAL_ROOT = new File(BAL_SCRIPTS).getParentFile().getParentFile().getAbsolutePath().replace('\\', '/')
+
+def SCRIPTS = new File("${BAL_SCRIPTS}")
 def CFG = [:]
-try { CFG = evaluate(new File(SCRIPTS, "bal_config.groovy")) ?: [:] } catch (Exception ignored) { }
-def python = (CFG.pythonCellpose4 ?: ["C:/Users/Labsfs/AppData/Local/miniconda3/envs/cellpose_seg/python.exe"])
+try {
+    BAL_CONFIG_DIR = SCRIPTS.getCanonicalPath()      // how bal_config.groovy finds its own folder
+    CFG = evaluate(new File(SCRIPTS, "bal_config.groovy")) ?: [:]
+} catch (Exception ignored) { }
+def python = (CFG.pythonCellpose4 ?: [System.getProperty("user.home").replace(File.separator, "/") +
+        "/AppData/Local/miniconda3/envs/cellpose_seg/python.exe"])
         .find { new File(it).exists() }
 if (python == null) { println "FAIL: no cellpose_seg environment"; return }
 
@@ -45,6 +61,11 @@ removeAllObjects()
 BAL_REGION_X = 45056; BAL_REGION_Y = 24576; BAL_REGION_SIZE = 1024
 evaluate(PRE + new File(SCRIPTS, "qupath_test_region.groovy").text)
 BAL_MODEL = 'cpsam'; BAL_DIAMETER = 0; BAL_OUTPUT_TYPE = 'DETECTION'; BAL_TARGETS = 'SELECTED'
+// No region padding here, on purpose. The notebook segments the bare 1024 px tile, so a cell
+// at the edge is clipped there; our padding deliberately keeps it whole and then drops the
+// ones centred outside. Comparing with padding on measures that CHOICE rather than drift --
+// it cost ~8% of the count and ~11% of the mean area, which looked exactly like a regression.
+BAL_REGION_PAD_UM = 0
 evaluate(PRE + new File(SCRIPTS, "qupath_cellpose_detection.groovy").text)
 selectObjects(getAnnotationObjects())
 BAL_MEASURE_ROI = 'CELL'; BAL_CLUMP_AREA_UM2 = 0
@@ -68,7 +89,7 @@ import numpy as np, zarr
 from cellpose import models
 from skimage import measure, filters, color as skcolor
 PS = ''' + (CFG.pixelSizeUm ?: 0.137) + '''
-z = zarr.open(r"''' + (CFG.zarrPath ?: "C:/Users/Labsfs/Desktop/Mathilde/SFS/bal2.zarr/2/0") + '''", mode="r")
+z = zarr.open(r"''' + (CFG.zarrPath ?: "${BAL_ROOT}/SFS/bal2.zarr/2/0") + '''", mode="r")
 Y, X, S = 24576, 45056, 1024
 tile = np.moveaxis(z[0, :, 0, Y:Y+S, X:X+S], 0, -1)
 masks, _, _ = models.CellposeModel(gpu=True).eval(tile, diameter=None)

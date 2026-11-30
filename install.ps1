@@ -832,29 +832,26 @@ SayHead 'Step 7 of 7: does it work?'
 # Groovy resolves names at runtime, so a script that compiles can still crash on click.
 $testsDir = Join-Path $ScriptsDir 'tests'
 
-# The harnesses hold an absolute path to the development machine's checkout rather than
-# reading bal_config, so they only pass where the repository actually lives there.
-$hardCoded = 'C:/Users/Labsfs/Desktop/Mathilde'
-$repoFwd = ToFwd $RepoRoot
-$pathMismatch = $false
-if ((Test-Path $testsDir) -and ($repoFwd -ne $hardCoded)) {
-    $hits = @(Select-String -Path (Join-Path $testsDir '*.groovy') -SimpleMatch $hardCoded -ErrorAction SilentlyContinue)
-    if ($hits.Count -gt 0) {
-        $pathMismatch = $true
-        SayWarn "$($hits.Count) line(s) in tests\ point at '$hardCoded', but this checkout is at '$repoFwd'."
-        SayWarn 'The harnesses will fail on paths, not on real problems. This does NOT affect the pipeline itself.'
-        AddTodo "Either move the checkout to $hardCoded, or replace that path inside Mathilde Data\qupath_scripts\tests\*.groovy."
-    }
+# The harnesses used to hold an absolute path to the development machine's checkout, so on
+# any other computer this step was skipped: they would have failed on paths and said nothing
+# about the code. They now find the scripts relative to themselves, and test_portable_paths
+# is here to prove it -- it is the harness that covers the whole class of bug.
+$stray = @()
+if (Test-Path $testsDir) {
+    $stray = @(Select-String -Path (Join-Path $testsDir '*.groovy') -Pattern 'C:/Users/(Labsfs|lababr)' -ErrorAction SilentlyContinue)
+}
+if ($stray.Count -gt 0) {
+    SayWarn "$($stray.Count) line(s) under tests\ still name one Windows account:"
+    $stray | Select-Object -First 5 | ForEach-Object { Say "         $($_.Filename):$($_.LineNumber)" }
+    AddTodo 'A harness names one Windows account, so it can only pass on that machine.'
 }
 
 if ($SkipVerify -or $DryRun) {
     SaySkip 'skipped'
 } elseif (-not $QuPathConsole) {
     SaySkip 'no QuPath console executable to run the harnesses with'
-} elseif ($pathMismatch) {
-    SaySkip 'skipped -- the harnesses would fail on the path mismatch above, which would tell you nothing'
 } else {
-    foreach ($t in @('compile_only', 'test_gui_all', 'test_region_boundary')) {
+    foreach ($t in @('compile_only', 'test_portable_paths', 'test_gui_all', 'test_region_boundary')) {
         $f = Join-Path $testsDir "$t.groovy"
         if (-not (Test-Path $f)) { SaySkip "$t -- not present"; continue }
         Say "  > $t"
@@ -891,6 +888,8 @@ Say ''
 Say 'STILL TO DO BY HAND -- these cannot be automated:'
 Say ''
 Say '  1. Restart QuPath, then check Extensions > Cellpose is listed.'
+Say '     If anything later complains about a folder, run qupath_check_paths.groovy'
+Say '     (Automate > User scripts): it prints every path resolved on this machine.'
 Say '  2. File > Project > Create project, then add your .vsi. When QuPath asks'
 Say '     which series, pick the one named like "40x_BF_01" -- NOT "label" and'
 Say '     NOT "overview". Those are small thumbnail series in the same file, and'

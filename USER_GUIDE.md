@@ -748,7 +748,8 @@ the lymphocyte/macrophage split visible at a glance.
 | **Masks look completely black** | They are fine. Masks store cell *numbers* (1, 2, 3…), which look black. In Fiji use Image → Adjust → Brightness/Contrast → Auto. |
 | **The User scripts menu is empty** | Restart QuPath; the menu is built at startup. |
 | **"No cells found"** | Segment a region first, and check View → Show detections. |
-| **"No cellpose_seg environment found for this Windows user"** | The paths config is wrong or not being read. See `INSTALL.md`; re-running `install.cmd` rewrites it. |
+| **"No cellpose_seg environment found"** | The message lists every path it looked in. Run `install.cmd`, or put the right `python.exe` into `bal_config.local.groovy`. |
+| **A message names a folder belonging to someone else** | Run **`qupath_check_paths.groovy`** (Automate → User scripts). It prints every path resolved on this machine, both Python environments, and what to fix. Usually a `bal_config.local.groovy` that travelled along with a copied project folder — re-running `install.cmd` rewrites it. |
 | **Training loss goes up** | Learning rate too high for that model, or too little ground truth. Check the model and its settings match (section 6, step 5). |
 | **A fine-tuned model behaves oddly** | Set the cell diameter to 0 — a fine-tuned model stores its own and overriding it undoes part of the training. |
 | **Classes do not appear in the list** | Run `qupath_setup_classes`, then **save the project**. |

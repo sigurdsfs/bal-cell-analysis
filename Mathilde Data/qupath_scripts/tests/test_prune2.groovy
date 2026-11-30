@@ -4,7 +4,18 @@
 // (b) refuse to delete anything when it has no loss data at all.
 import static qupath.lib.scripting.QP.*
 
-def src = new File("C:/Users/Labsfs/Desktop/Mathilde/Mathilde Data/qupath_scripts/qupath_train_cellpose.groovy").text
+// Where this harness lives, so it runs wherever the checkout is. These tests used to hold
+// an absolute path to the development machine, which is why install.ps1 skipped them on any
+// other computer: they would have failed on paths and told you nothing about the code.
+def balSelf = (binding.hasVariable("qupath.script.file") ? binding.getVariable("qupath.script.file") : null) ?:
+        System.getProperty("qupath.script.file")
+if (balSelf == null)
+    throw new IllegalStateException("Run this harness from its file, not pasted into the editor: " +
+            "it finds the scripts relative to itself.")
+def BAL_SCRIPTS = new File(balSelf.toString()).getCanonicalFile()
+        .getParentFile().getParentFile().getAbsolutePath().replace('\\', '/')
+
+def src = new File("${BAL_SCRIPTS}/qupath_train_cellpose.groovy").text
 int a = src.indexOf("def epochOf = { File f ->")
 int b = src.indexOf("\n// Final tidy-up", a)
 def logic = src.substring(a, b)

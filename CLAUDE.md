@@ -52,15 +52,24 @@ The harnesses live in `Mathilde Data/qupath_scripts/tests/`. Run with:
 | `test_region_boundary.groovy` | a cell crossing a region edge: kept **whole**, owned by **one** region, and never claimed away from a Training rectangle (needs no project) |
 | `test_classifier_fields.groovy` | the two classifier boxes: the right one is live per task, never both, and a typed name resolves to a `.joblib` path |
 | `test_default_model.groovy` | the default soma model, and that a **remembered** model does not hide a change to it (needs no project) |
+| `test_portable_paths.groovy` | **the project runs on someone else’s computer**: a checkout somewhere else resolves to itself, a stale override is dropped, and no script names a Windows account (needs no project) |
 | `test_notebook_parity.groovy` | **QuPath vs the notebook** on the benchmark region (needs a project) |
 
 **JavaFX initialises headlessly here.** `Platform.startup{}`, then evaluate the GUI script
 with `.showAndWait()` replaced by `.with { Optional.empty() }` inside `Platform.runLater`.
 Drive the branches by writing to the prefs node (`task`, `model`) before each run.
 
-**Paths live in `bal_config.groovy`.** Never hard-code a new one: add a key there, read it
-with `CFG.key ?: <literal fallback>` so the script still runs standalone. A machine-specific
-`bal_config.local.groovy` (git-ignored) overrides it.
+**Paths live in `bal_config.groovy`, and they are DERIVED rather than written.** It works out
+the checkout from where it sits — `BAL_CONFIG_DIR`, which whoever loads it must set, else
+QuPath’s own scripts folder made canonical so the junction resolves to the real folder — and
+builds every path from that. So add a key there, and read it as
+`CFG.key ?: balRepoDir("Mathilde Data/...")`. **Never fall back to a literal path**: that is
+what broke the second machine. `bal_config.local.groovy` (git-ignored, written by
+`install.ps1`) still overrides key by key, but a folder in it that does not exist is now
+dropped in favour of the derived one, and the python lists are appended to rather than
+replaced — that file travels with a copied project folder, and otherwise aims the whole
+pipeline at an account that is not there. `qupath_check_paths.groovy` prints what resolved;
+`test_portable_paths.groovy` is the guard.
 
 ### What cannot be tested headlessly
 
@@ -103,7 +112,9 @@ tissue block may be — used by `qupath_cellpose_detection.groovy` and
 `qupath_export_labels.groovy`, which cuts the ones it is trained on).
 ```
 
-Standalone helpers: `qupath_test_region.groovy` (benchmark regions),
+Standalone helpers: `qupath_check_paths.groovy` (**run this first** when a message names a
+folder nobody recognises: every path resolved here, both environments with their versions,
+and what to fix), `qupath_test_region.groovy` (benchmark regions),
 `qupath_compare_models.groovy`, `qupath_check_training_setup.groovy`,
 `qupath_setup_classes.groovy`, `qupath_export_cells.groovy`, `qupath_tissue_annotation.groovy`.
 
@@ -132,6 +143,19 @@ files parsed fine on their own. `test_pre_combination.groovy` compiles every pai
   `getQuPath().getAvailablePathClasses()` on the FX thread; QuPath syncs window → project on
   save and will overwrite anything written straight into the project. Classes persist in
   `<project>/classifiers/classes.json`, not `project.qpproj`.
+- **Nothing may assume where the scripts are.** A script learns its own folder from the
+  binding variable `qupath.script.file`; a worker the dialog `evaluate()`s sees the dialog’s
+  path, which is the same folder. QuPath’s own scripts folder is
+  `UserDirectoryManager.getInstance().getScriptsDirectoryPath()` — use that, not
+  `user.home + "/QuPath/v0.7/scripts"`, which is only the default, and call
+  `getCanonicalPath()` so the junction resolves to the checkout. The old guess plus a
+  literal fallback meant that on a machine whose user directory had moved, every path
+  reverted to the development account and the error named a stranger’s home folder.
+- **`test_notebook_parity.groovy` must run with `BAL_REGION_PAD_UM = 0`.** The notebook
+  segments the bare 1024 px tile, so its edge cells are clipped. With padding on, the
+  comparison measures that deliberate difference and reports drift that is not there:
+  measured 99 cells and 51.9 µm² mean area against the notebook’s 107 and 46.6 (7.5% and
+  11.2% out), where padding off gives 106 and 47.4 — 0.9% and 1.7%, everything in tolerance.
 - **File pickers are on `FileChoosers`, not `Dialogs`.**
 - **A script's own path** is the binding variable `qupath.script.file`.
 - **Saved preferences beat new defaults.** Bump `DEFAULTS_VERSION` in the GUI when a default

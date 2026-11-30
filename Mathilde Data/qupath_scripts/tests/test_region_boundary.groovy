@@ -18,7 +18,18 @@ import qupath.lib.objects.classes.PathClassFactory
 import qupath.lib.regions.ImagePlane
 import qupath.lib.roi.ROIs
 
-def DIR = new File("C:/Users/Labsfs/Desktop/Mathilde/Mathilde Data/qupath_scripts")
+// Where this harness lives, so it runs wherever the checkout is. These tests used to hold
+// an absolute path to the development machine, which is why install.ps1 skipped them on any
+// other computer: they would have failed on paths and told you nothing about the code.
+def balSelf = (binding.hasVariable("qupath.script.file") ? binding.getVariable("qupath.script.file") : null) ?:
+        System.getProperty("qupath.script.file")
+if (balSelf == null)
+    throw new IllegalStateException("Run this harness from its file, not pasted into the editor: " +
+            "it finds the scripts relative to itself.")
+def BAL_SCRIPTS = new File(balSelf.toString()).getCanonicalFile()
+        .getParentFile().getParentFile().getAbsolutePath().replace('\\', '/')
+
+def DIR = new File("${BAL_SCRIPTS}")
 def REG = evaluate(new File(DIR, "bal_regions.groovy"))
 
 int pass = 0, fail = 0

@@ -33,16 +33,44 @@ import qupath.lib.roi.ROIs
 // Machine-specific paths come from bal_config.groovy (with bal_config.local.groovy
 // overriding it); the literals below are only a fallback for running this file alone.
 def CFG = [:]
+def balScriptDir = null
 try {
-    def cfgFile = [new File(System.getProperty("user.home") + "/QuPath/v0.7/scripts", "bal_config.groovy"),
-                   new File("C:/Users/Labsfs/Desktop/Mathilde/Mathilde Data/qupath_scripts", "bal_config.groovy")]
-            .find { it.exists() }
-    if (cfgFile != null) CFG = evaluate(cfgFile) ?: [:]
+    // WHERE bal_config.groovy lives is resolved, never assumed. This file may be running
+    // from the repository, from the junction QuPath calls "scripts", or be evaluated by the
+    // dialog -- and on someone else's computer none of those is where it sits here. The old
+    // code guessed user.home + "/QuPath/v0.7/scripts" and then a literal path on the
+    // development machine, so on a computer whose QuPath user directory had been moved,
+    // every path silently reverted to an account that does not exist there.
+    def dirs = []
+    def here = (binding.hasVariable("qupath.script.file") ? binding.getVariable("qupath.script.file") : null) ?:
+            System.getProperty("qupath.script.file")
+    if (here) dirs << new File(here.toString()).getParentFile()
+    try {
+        // QuPath's OWN scripts folder, wherever the user has put it.
+        def sp = qupath.lib.gui.UserDirectoryManager.getInstance().getScriptsDirectoryPath()
+        if (sp != null) dirs << new File(sp.toString())
+    } catch (Throwable ignored) { }
+    dirs << new File(System.getProperty("user.home") + "/QuPath/v0.7/scripts")
+    def cfgFile = dirs.findResult { d ->
+        (d != null && new File(d, "bal_config.groovy").exists()) ? new File(d, "bal_config.groovy") : null
+    }
+    if (cfgFile != null) {
+        balScriptDir = cfgFile.getParentFile()
+        // bal_config.groovy cannot ask where it is; this is how it finds out.
+        BAL_CONFIG_DIR = balScriptDir.getCanonicalPath()
+        CFG = evaluate(cfgFile) ?: [:]
+    }
 } catch (Exception ignored) { }
 
 
 def MODE = binding.hasVariable('BAL_EXPORT_MODE') ? BAL_EXPORT_MODE.toString().toUpperCase() : 'EXPORT'
-def DIR = new File(CFG.balClassifyDir ?: "C:/Users/Labsfs/Desktop/Mathilde/Mathilde Data/bal_classify")
+// Without bal_config, fall back to the folder two levels above the scripts, which is the
+// checkout itself wherever it happens to live. A literal path here was the developer's.
+def balRepoDir = { String rel ->
+    def d = balScriptDir?.getCanonicalFile()?.getParentFile()?.getParentFile()
+    (d != null ? new File(d, rel) : new File(rel)).getAbsolutePath().replace('\\', '/')
+}
+def DIR = new File(CFG.balClassifyDir ?: balRepoDir("Mathilde Data/bal_classify"))
 DIR.mkdirs()
 boolean WITH_CROPS = binding.hasVariable('BAL_EXPORT_CROPS') ? BAL_EXPORT_CROPS as boolean : true
 // Must stay equal to qupath_export_labels.groovy's crop: the classifier is trained on

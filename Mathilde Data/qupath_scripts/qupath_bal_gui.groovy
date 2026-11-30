@@ -60,9 +60,20 @@ if (scriptDir == null || !new File(scriptDir, "qupath_cellpose_detection.groovy"
 def CFG = [:]
 try {
     def cfgFile = new File(scriptDir, "bal_config.groovy")
-    if (cfgFile.exists()) CFG = evaluate(cfgFile) ?: [:]
+    if (cfgFile.exists()) {
+        // bal_config.groovy cannot ask where it is, and every folder it reports is relative
+        // to itself -- so tell it. Without this it falls back to the development machine.
+        BAL_CONFIG_DIR = cfgFile.getParentFile().getCanonicalPath()
+        CFG = evaluate(cfgFile) ?: [:]
+    }
 } catch (Exception ignored) { }
-def CLASSIFY_DIR = new File(CFG.balClassifyDir ?: "C:/Users/Labsfs/Desktop/Mathilde/Mathilde Data/bal_classify")
+// Two levels above the scripts is the checkout, wherever it lives. The literals that used
+// to be here named one Windows account, so on any other computer they pointed nowhere.
+def balRepoDir = { String rel ->
+    def d = scriptDir?.getCanonicalFile()?.getParentFile()?.getParentFile()
+    (d != null ? new File(d, rel) : new File(rel)).getAbsolutePath().replace('\\', '/')
+}
+def CLASSIFY_DIR = new File(CFG.balClassifyDir ?: balRepoDir("Mathilde Data/bal_classify"))
 
 // --- remembered settings -----------------------------------------------------
 def prefs = Preferences.userRoot().node("bal_segmentation")
@@ -242,7 +253,7 @@ Boolean lastTrainModelWasSam = null
 sgdCheck.setSelected(prefs.getBoolean("sgd", true))
 // Shared corpus: leave empty to use this project's own rectangles only.
 // Pre-filled with a sensible default so the export task works without hunting for a path.
-def defaultCorpus = "C:/Users/Labsfs/Desktop/Mathilde/Mathilde Data/cellpose_ground_truth"
+def defaultCorpus = (CFG.groundTruthDir ?: balRepoDir("Mathilde Data/cellpose_ground_truth")).toString()
 def corpusField = new TextField(prefs.get("corpus", ""))
 corpusField.setPromptText("empty = this project only; set a folder to pool slides")
 // --- conversion-only fields ---
