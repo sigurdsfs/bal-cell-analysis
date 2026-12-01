@@ -862,6 +862,21 @@ try {
     return
 }
 
+// The Cellpose extension cannot run without a project: CellposeBuilder.build() calls
+// QP.getProject().getPath() unconditionally, to put its temp tiles and models beside the
+// project. An image opened on its own (dragged in, File > Open) has no project, and the run
+// dies with a NullPointerException naming nothing the user can act on. Checked here, before
+// anything starts, because in a soma + nucleus run the failure would land mid-way.
+if (getProject() == null && task in ["Segment cells", "Prepare training regions",
+                                      "Train model on corrected regions"]) {
+    Dialogs.showErrorMessage("BAL segmentation",
+            "This image is not part of a QuPath project, and Cellpose needs one:\n" +
+            "it writes its temporary tiles and models into the project folder.\n\n" +
+            "File > Project... > Create project (an empty folder), then drag the image into\n" +
+            "the project's image list, open it from there, and run this again.")
+    return
+}
+
 // --- remember for next time --------------------------------------------------
 // --- resolve the chosen model ------------------------------------------------
 def chosen = MODELS[modelBox.getValue()]

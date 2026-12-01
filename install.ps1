@@ -495,6 +495,20 @@ if (-not $DryRun) {
 if ($PySeg) { SayOk "cellpose_seg python: $PySeg" } else { SayWarn 'could not resolve the cellpose_seg interpreter' }
 if ($PyCp3) { SayOk "cellpose3 python:    $PyCp3" } else { SayWarn 'could not resolve the cellpose3 interpreter' }
 
+# cellpose 4 runs Cellpose-SAM in bfloat16 on any GPU, and its command line cannot turn that
+# off. A GPU older than Ampere (compute < 8.0) has no bfloat16 matrix multiply, so every tile
+# fails and QuPath reports 0 cells. The patch makes those GPUs use float32; it changes nothing
+# on newer GPUs or the CPU, and a fresh pip install undoes it -- hence running it every time.
+$PatchBf16 = Join-Path $RepoRoot 'patch_cellpose_bf16.py'
+if ($DryRun) {
+    SayDo 'would patch cellpose so older GPUs run Cellpose-SAM in float32'
+} elseif ($PySeg -and (Test-Path $PySeg) -and (Test-Path $PatchBf16)) {
+    $out = & $PySeg -I $PatchBf16
+    if ($LASTEXITCODE -eq 0) { SayOk "bfloat16 fallback: $(($out | Out-String).Trim())" }
+    else { SayWarn "bfloat16 fallback not applied: $(($out | Out-String).Trim())"
+           AddTodo 'Cellpose-SAM may fail on a GPU older than Ampere (CUBLAS_STATUS_NOT_SUPPORTED, then 0 cells). See patch_cellpose_bf16.py.' }
+}
+
 # =======================================================================================
 SayHead 'Step 2 of 7: what PyTorch actually ended up with'
 # =======================================================================================

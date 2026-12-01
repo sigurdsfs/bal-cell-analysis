@@ -140,8 +140,18 @@ if (!isSAM && legacyPython == null) {
     return
 }
 
+// build() calls QP.getProject().getPath() unconditionally (temp tiles go beside the
+// project), so without a project it fails with a bare NullPointerException.
+if (getProject() == null) {
+    Dialogs.showErrorMessage("Cellpose",
+            "This image is not part of a QuPath project, and Cellpose needs one.\n\n" +
+            "File > Project... > Create project, add this image to it, open it from the\n" +
+            "project's image list, and run this again.")
+    return
+}
+
 def builder = Cellpose2D.builder(MODEL)
-        .pixelSize(PIXEL_SIZE_UM)                      // um/px, from the VSI's own OME metadata (40x_BF_01)
+        .pixelSize(PIXEL_SIZE_UM)                     // um/px, from the VSI's own OME metadata (40x_BF_01)
         .tileSize(TILE_SIZE)                           // matches the notebook's tile size / measured throughput
 // Overlap between the extension's own internal tiles. The builder's default is diameter x 2,
 // or 60 px when no diameter is given -- which is the cpsam path here, since cpsam is
@@ -265,6 +275,17 @@ if (REGION_PAD_UM > 0 && REGION_OWNERSHIP && produced > 0) {
 
 int nCells = getCellObjects().size()
 println "Cellpose-SAM done (OUTPUT_TYPE=${OUTPUT_TYPE}): ${produced} objects created in the selected region(s)"
+// The extension does not fail when cellpose's Python crashes: it reads mask files that were
+// never written, logs a NullPointerException per tile, and reports 0 cells as if the region
+// were empty. On a BAL slide a region holding no cell at all is rare, so say it out loud.
+if (produced == 0) {
+    println "  WARNING: no cells at all. Unless this region really is empty, cellpose itself failed --"
+    println "  look further up the log for a Python 'Traceback'. The one seen on this pipeline:"
+    println "    CUBLAS_STATUS_NOT_SUPPORTED ... CUDA_R_16BF -> the GPU is older than Ampere and cannot"
+    println "    run Cellpose-SAM in bfloat16. Run patch_cellpose_bf16.py (or re-run install.ps1)."
+    Dialogs.showWarningNotification("Cellpose",
+            "No cells found. If the region is not empty, cellpose failed -- see the log for a Traceback.")
+}
 if (verdict != null) {
     int kept = verdict.claimed + verdict.groundTruth
     println "  ${kept} kept, ${verdict.released + verdict.orphaned} dropped as belonging elsewhere:"

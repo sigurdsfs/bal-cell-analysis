@@ -142,6 +142,17 @@ if (!isSAM && legacyPython == null) {
     return
 }
 
+// build() calls QP.getProject().getPath() unconditionally -- even in corpus mode, where the
+// ground truth lives elsewhere -- so without a project training dies with a bare
+// NullPointerException. Say so before any of the slow checks below.
+if (getProject() == null) {
+    Dialogs.showErrorMessage("Cellpose training",
+            "This image is not part of a QuPath project, and Cellpose needs one.\n\n" +
+            "File > Project... > Create project, add this image to it, open it from the\n" +
+            "project's image list, and run this again.")
+    return
+}
+
 
 // --- keep only the best and the latest checkpoint ----------------------------
 // With --save_each, cellpose writes "<model>_epoch_0010", "_epoch_0020", ... Each cpsam

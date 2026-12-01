@@ -244,6 +244,13 @@ files parsed fine on their own. `test_pre_combination.groovy` compiles every pai
 - **cellpose 4 (cpsam) is different again**: lr **1e-5**, weight decay **0.1**, AdamW.
   It is a 304M-parameter transformer; cyto3 is a 6.6M UNet. Using cyto3's rate on cpsam is
   10,000x too high and the loss climbs from epoch 1.
+- **cellpose 4 runs cpsam in bfloat16 on any GPU, and its CLI cannot turn that off.** A GPU
+  below Ampere (compute < 8.0) fails every tile with `CUBLAS_STATUS_NOT_SUPPORTED ...
+  CUDA_R_16BF`, and the extension then reports **0 cells, not an error**. Seen on a Quadro
+  K2200 (compute 5.0, 4 GB). `patch_cellpose_bf16.py` makes such GPUs use float32 (one line
+  of `cellpose/models.py`; `install.ps1` re-applies it). Measured in float32 on the K2200:
+  64–71 s per 1143 px tile, 3.0 GB peak VRAM. Training already converts to float32 itself,
+  but 304M parameters with AdamW will likely not fit in 4 GB — untested.
 - **`diameter` rescales the image** by `diam_mean/diameter` (30 for cyto models). cpsam is
   scale-free and ignores it. A fine-tuned model stores its own `diam_labels` — pass 0 to use it.
 - **Only the LAST epoch is saved**, never the best; `test_losses` is tracked but unused.
