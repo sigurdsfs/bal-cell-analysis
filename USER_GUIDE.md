@@ -55,8 +55,8 @@ A quick check that everything is in place: open QuPath and look under
 **Run `install.cmd` from the project folder.** It is one program that sets the whole thing
 up: both conda environments at pinned versions, the Cellpose extension inside QuPath, the
 scripts linked into QuPath's own scripts folder, the paths config written with the paths it
-found on *that* machine, and the model weights fetched in advance so your first segmentation
-is not a 4 GB wait. It finishes by running the project's test harnesses, and writes
+found on *that* machine, the model weights fetched in advance so your first segmentation
+is not a 4 GB wait, and the one-line cellpose patch that older NVIDIA cards need (below). It finishes by running the project's test harnesses, and writes
 everything it did to `install-log.txt`.
 
 Three things you install yourself first, because each has its own licence prompt:
@@ -109,6 +109,23 @@ does not refuse to install.
 304-million-parameter transformer and will be much worse than 7× slower; cyto3 is 6.6
 million parameters and 2–3× faster even on the GPU.
 
+### An NVIDIA GPU older than Ampere?
+
+Cellpose-SAM runs in **bfloat16**, a number format only NVIDIA's *Ampere* generation and
+newer can multiply — a card below compute capability 8.0 cannot, and cellpose 4 gives no way
+to turn it off. On such a card every tile fails inside Python, and **the extension reports
+0 cells instead of an error**, which looks exactly like an empty region.
+
+**`install.cmd` handles this for you.** It patches one line of cellpose so those GPUs use
+float32 instead, and re-applies it on every install, because a fresh `pip install` undoes it.
+To do it by hand, run `patch_cellpose_bf16.py` with the `cellpose_seg` interpreter; it is safe
+to run twice and refuses to touch a cellpose version it does not recognise.
+
+Measured on a Quadro K2200 (compute 5.0, 4 GB) once patched: **64–71 s for a 1143-pixel
+tile**, using 3.0 GB of its 4 GB. That is fine for regions you draw by hand. For anything
+larger use `cyto3`, and do not expect to *fine-tune* cpsam on 4 GB — 304 million parameters
+with AdamW will almost certainly not fit.
+
 ---
 
 ## 2. Opening the project
@@ -122,6 +139,13 @@ million parameters and 2–3× faster even on the GPU.
 
 The slide is about 55,000 × 52,000 pixels at 0.137 µm per pixel, so a typical cell is
 roughly 58 pixels across. QuPath opens it as a pyramid, so zooming is quick.
+
+> **Open it from a project, not on its own.** Cellpose writes its temporary tiles and its
+> models into the project folder, so it cannot run on an image dragged straight into the
+> window or opened with File → Open. The dialog checks before it starts anything and tells
+> you, rather than failing halfway through. If you have no project yet:
+> **File → Project… → Create project** on an empty folder, drag the image into the image
+> list, and open it from there.
 
 ---
 
@@ -747,7 +771,9 @@ the lymphocyte/macrophage split visible at a glance.
 | **"Found 0 Training objects"** | The project is not saved. Press Ctrl+S and run again. |
 | **Masks look completely black** | They are fine. Masks store cell *numbers* (1, 2, 3…), which look black. In Fiji use Image → Adjust → Brightness/Contrast → Auto. |
 | **The User scripts menu is empty** | Restart QuPath; the menu is built at startup. |
-| **"No cells found"** | Segment a region first, and check View → Show detections. |
+| **"No cells found — run the segmentation first"** | Segment a region first, and check View → Show detections. |
+| **"No cells found. If the region is not empty, cellpose failed"** | Cellpose itself crashed. The extension cannot tell, and reports an empty region. Read the log from the top for a Python `Traceback`; if it names `CUDA_R_16BF`, the GPU is older than Ampere — see section 1. |
+| **"This image is not part of a QuPath project"** | Cellpose needs a project to write its temporary files into. Create one, add the image, and open it from the project's image list (section 2). |
 | **"No cellpose_seg environment found"** | The message lists every path it looked in. Run `install.cmd`, or put the right `python.exe` into `bal_config.local.groovy`. |
 | **A message names a folder belonging to someone else** | Run **`qupath_check_paths.groovy`** (Automate → User scripts). It prints every path resolved on this machine, both Python environments, and what to fix. Usually a `bal_config.local.groovy` that travelled along with a copied project folder — re-running `install.cmd` rewrites it. |
 | **Training loss goes up** | Learning rate too high for that model, or too little ground truth. Check the model and its settings match (section 6, step 5). |

@@ -333,6 +333,32 @@ files parsed fine on their own. `test_pre_combination.groovy` compiles every pai
 
 ---
 
+## Editing USER_GUIDE.docx
+
+The guide exists twice: `USER_GUIDE.md` and `USER_GUIDE.docx`, which holds the user’s own
+pasted screenshots. Change both, and never rebuild the .docx from the .md — that would
+throw the screenshots away. Edit `word/document.xml` in an unpacked copy and repack it,
+copying every other part byte-for-byte.
+
+- **Restore the `<w:document>` start tag after any ElementTree round-trip.** ET emits an
+  `xmlns:` declaration only for a namespace something in the tree *uses*. The root here
+  declares `w14`, `w15` and `w16se` and names them in `mc:Ignorable`, but nothing in the
+  body uses them — so ET drops the three declarations and leaves `mc:Ignorable` naming
+  prefixes that no longer exist. **Word then refuses the file as damaged**, and nothing in
+  the usual checks notices: the zip is intact, every part parses, the images are
+  byte-identical. Every copy written between 2026-11-13 and 2026-12-03 was unopenable for
+  this reason alone. Splice the full start tag back in, and keep `standalone="yes"` in the
+  XML declaration.
+- **Open the result in Word before claiming it works.** `Documents.Open` through COM is the
+  only check that catches this; `ExportAsFixedFormat` then gives a PDF to look at.
+  `scripts/office/validate.py` from the docx skill catches it too, and is faster.
+- **Formatting comes from a template paragraph chosen by style, not from the anchor.**
+  Cloning the paragraph an insertion lands next to inherits that paragraph’s formatting:
+  anchoring body text after a caption produced centred italic grey text, and after a bullet
+  that pins `sz=19` produced 9.5 pt text. The anchor decides where; the style decides how.
+- **Inline code is plain text in body prose here, Consolas in bullets and listings.** Match
+  the neighbourhood rather than imposing one rule.
+
 ## Conventions
 
 - Comments explain **why**, especially where the code looks odd because an API is odd.
