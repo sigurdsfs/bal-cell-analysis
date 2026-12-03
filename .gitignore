@@ -36,6 +36,7 @@ Mathilde Data/bal_classify/cells.parquet
 Mathilde Data/bal_classify/corpus.parquet
 Mathilde Data/bal_classify/predictions.csv
 Mathilde Data/bal_classify/cluster_*.csv
+Mathilde Data/bal_classify/model_comparison.csv
 Mathilde Data/bal_classify/*.png
 # One crop per cell of the open image, rewritten on every classify run.
 Mathilde Data/bal_classify/cells_crops/

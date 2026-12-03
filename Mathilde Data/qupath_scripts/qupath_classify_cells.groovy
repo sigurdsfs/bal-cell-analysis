@@ -9,13 +9,22 @@
  * FOUR MODES (BAL_CLASSIFY_MODE):
  *   'EXPLORE'      no labels yet. Clusters the embeddings and writes bal_classify/clusters.png
  *                  so you can see which cell types are on the slide before labelling.
+ *   'COMPARE'      cross-validates every classifier against every imbalance strategy on
+ *                  the corpus and prints one ranked table. Saves nothing; it only tells
+ *                  you what to put in 'Classifier type' before training.
  *   'TRAIN'        uses the classes you set by hand IN THIS IMAGE, reports cross-validated
  *                  per-class scores, saves the classifier, and predicts the rest.
  *   'TRAIN_CORPUS' trains on the crops exported from EVERY slide instead -- the only mode
  *                  that produces a classifier worth using on an image it has not seen.
  *                  Needs no cells in the open image; it reads bal_classify/crops/.
- *   'PREDICT'      applies a saved classifier. Cells you classified by hand keep their
- *                  class unless BAL_PREDICT_OVERWRITE is set.
+ *   'PREDICT'      applies a saved classifier. NOTHING IS FITTED: the estimator, the
+ *                  scaler and the class list all come out of the .joblib. Cells you
+ *                  classified by hand keep their class unless BAL_PREDICT_OVERWRITE.
+ *
+ * THE DECISION RULE: the class with the highest probability wins, and below
+ * BAL_MIN_CONFIDENCE the cell is set to 'Uncertain' instead. predictions.csv keeps the
+ * class it would have been, its probability, the margin over the runner-up, and one
+ * column per class -- and the probability and margin come back as cell measurements.
  *
  * Predictions come back into QuPath as classifications, so you can correct them and retrain.
  *
@@ -40,6 +49,15 @@ def CLASSIFIER = binding.hasVariable('BAL_CLASSIFIER') && BAL_CLASSIFIER?.toStri
 boolean REUSE = binding.hasVariable('BAL_REUSE_EMBEDDINGS') ? BAL_REUSE_EMBEDDINGS as boolean : false
 // PREDICT only: re-predict cells that already carry a hand-set class, replacing it.
 boolean OVERWRITE = binding.hasVariable('BAL_PREDICT_OVERWRITE') ? BAL_PREDICT_OVERWRITE as boolean : false
+// Which small classifier goes on top of the embeddings, and how the class imbalance is
+// handled. Only used where one is FITTED: predict takes both from the saved model.
+def ESTIMATOR = binding.hasVariable('BAL_ESTIMATOR') && BAL_ESTIMATOR?.toString()?.trim() ?
+        BAL_ESTIMATOR.toString().trim() : 'logreg'
+def BALANCE = binding.hasVariable('BAL_BALANCE') && BAL_BALANCE?.toString()?.trim() ?
+        BAL_BALANCE.toString().trim() : 'balanced'
+// The confidence floor: under it a cell becomes 'Uncertain' rather than a guess.
+def MIN_CONFIDENCE = binding.hasVariable('BAL_MIN_CONFIDENCE') ?
+        (BAL_MIN_CONFIDENCE as double) : 0.60d
 
 // Machine-specific paths come from bal_config.groovy (with bal_config.local.groovy
 // overriding it); the literals below are only a fallback for running this file alone.
@@ -153,7 +171,9 @@ def run = { List<String> cmd ->
 // staining and focus as much as to its cell types, and the cross-validated scores cannot
 // show it -- every fold resamples the same slide. The crops folder is where labels from
 // every slide accumulate, so this is the mode that produces a transferable model.
-if (MODE == 'TRAIN_CORPUS') {
+// COMPARE rides the same path: both read the labelled crops rather than the open image,
+// and choosing a classifier on one slide's cells would be choosing it for that slide.
+if (MODE == 'TRAIN_CORPUS' || MODE == 'COMPARE') {
     def cropsDir = new File(CROPS_HOME, "crops")
     def classDirs = cropsDir.exists()
             ? cropsDir.listFiles({ f -> f.isDirectory() } as java.io.FileFilter) : null
@@ -185,7 +205,23 @@ if (MODE == 'TRAIN_CORPUS') {
         Dialogs.showErrorMessage("Classify cells", "Embedding the corpus failed -- see the log.")
         return
     }
-    def trainCmd = [python, "classify_cells.py", "train", "--cells", "corpus.parquet"]
+if (MODE == 'COMPARE') {
+        println ""
+        println "Comparing every classifier against every imbalance setting. This fits a lot of"
+        println "models and takes minutes, not seconds; it saves nothing and changes nothing."
+        if (run([python, "classify_cells.py", "compare", "--cells", "corpus.parquet"]) != 0) {
+            Dialogs.showErrorMessage("Classify cells", "Comparing the models failed -- see the log.")
+            return
+        }
+        println ""
+        println "Put the winning combination into 'Classifier type' and 'Class imbalance', then"
+        println "run 'train on labelled corpus'. model_comparison.csv in bal_classify has the"
+        println "whole table if you want to keep it."
+        return
+    }
+    def trainCmd = [python, "classify_cells.py", "train", "--cells", "corpus.parquet",
+                    "--estimator", ESTIMATOR, "--balance", BALANCE,
+                    "--min-confidence", String.valueOf(MIN_CONFIDENCE)]
     if (CLASSIFIER != null) trainCmd += ["--model", CLASSIFIER]
     if (run(trainCmd) != 0) {
         Dialogs.showErrorMessage("Classify cells", "Training on the corpus failed -- see the log.")
@@ -235,8 +271,11 @@ if (REUSE && parquet.exists()) {
 // --- 3. explore / train / predict --------------------------------------------
 def cmd = [python, "classify_cells.py"]
 if (MODE == 'EXPLORE')      cmd += ["explore", "--cells", "cells.parquet", "--clusters", String.valueOf(CLUSTERS)]
-else if (MODE == 'PREDICT') cmd += ["predict", "--cells", "cells.parquet"]
-else                        cmd += ["train", "--cells", "cells.parquet"]
+else if (MODE == 'PREDICT') cmd += ["predict", "--cells", "cells.parquet",
+                            "--min-confidence", String.valueOf(MIN_CONFIDENCE)]
+else                        cmd += ["train", "--cells", "cells.parquet",
+                            "--estimator", ESTIMATOR, "--balance", BALANCE,
+                            "--min-confidence", String.valueOf(MIN_CONFIDENCE)]
 // Without this, predict would re-score the cells you classified by hand and the import
 // would replace each label with a guess -- destroying the only data anyone spent time on.
 if (MODE == 'PREDICT' && OVERWRITE) cmd += ["--overwrite"]

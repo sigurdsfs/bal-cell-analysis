@@ -70,7 +70,14 @@ def balRepoDir = { String rel ->
     def d = balScriptDir?.getCanonicalFile()?.getParentFile()?.getParentFile()
     (d != null ? new File(d, rel) : new File(rel)).getAbsolutePath().replace('\\', '/')
 }
-def DIR = new File(CFG.balClassifyDir ?: balRepoDir("Mathilde Data/bal_classify"))
+// Where cells.geojson, cells_manifest.csv and predictions.csv live -- the folder the Python
+// side runs in. NOT the same knob as BAL_CLASSIFY_DIR, which points at the crops corpus and
+// can be moved independently: pointing this at the crops folder would leave the classifier
+// reading a parquet from one place and writing predictions to another.
+// Overridable so a harness can exercise the import without touching the real folder.
+def DIR = new File(binding.hasVariable('BAL_CELLS_DIR') && BAL_CELLS_DIR?.toString()?.trim()
+        ? BAL_CELLS_DIR.toString().trim()
+        : (CFG.balClassifyDir ?: balRepoDir("Mathilde Data/bal_classify")))
 DIR.mkdirs()
 boolean WITH_CROPS = binding.hasVariable('BAL_EXPORT_CROPS') ? BAL_EXPORT_CROPS as boolean : true
 // Must stay equal to qupath_export_labels.groovy's crop: the classifier is trained on
@@ -98,9 +105,22 @@ if (MODE == 'EXPORT') {
     exportObjectsToGeoJson(cells, file.getAbsolutePath(), "FEATURE_COLLECTION")
     int labelled = cells.count { it.getPathClass() != null }
     println "Exported ${cells.size()} cells to ${file}"
-    println "  ${labelled} already carry a class (these become the training set)"
-    if (labelled < 40)
-        println "  TIP: label ~40-60 cells per type before training -- right-click a cell > Set class"
+    // WHAT those labels are for depends entirely on the mode, and saying "training set"
+    // in every mode was actively misleading: in PREDICT nothing is fitted at all, and the
+    // message read as though the saved model were being retrained on this slide's labels.
+    def classifyMode = binding.hasVariable('BAL_CLASSIFY_MODE') ?
+            BAL_CLASSIFY_MODE.toString().toUpperCase() : null
+    if (classifyMode == 'PREDICT') {
+        println "  ${labelled} already carry a class. NOTHING IS TRAINED in predict mode: the"
+        println "  saved classifier is applied as it is, and these cells keep the class you set"
+        println "  (they are skipped entirely unless 'also re-predict' is ticked)."
+    } else if (classifyMode == 'EXPLORE') {
+        println "  ${labelled} already carry a class (explore only clusters; labels are not used)"
+    } else {
+        println "  ${labelled} already carry a class (these become the training set)"
+        if (labelled < 40)
+            println "  TIP: label ~40-60 cells per type before training -- right-click a cell > Set class"
+    }
 
     if (!WITH_CROPS) return
 
@@ -175,6 +195,13 @@ if (lines.size() < 2) {
 }
 def header = lines[0].split(",").collect { it.trim().replaceAll('^"|"$', '') }
 int idCol = header.indexOf("id"), predCol = header.indexOf("prediction"), probCol = header.indexOf("probability")
+// The class actually to be SET, which is not always the most likely one: classify_cells.py
+// puts 'Uncertain' here when the top probability is under the confidence floor. Older files
+// have no such column, and then the most likely class is what goes on -- as before.
+int appliedCol = header.indexOf("applied")
+// Top probability minus runner-up. Tells "nothing fits" (both low) apart from "two classes
+// fit equally" (both high, close together), which the probability alone cannot.
+int marginCol = header.indexOf("margin")
 if (idCol < 0 || predCol < 0) {
     Dialogs.showErrorMessage("Import predictions", "predictions.csv needs 'id' and 'prediction' columns.")
     return
@@ -183,22 +210,44 @@ if (idCol < 0 || predCol < 0) {
 def byId = [:]
 cells.each { byId[it.getID().toString()] = it }
 
-int applied = 0, missed = 0
+int applied = 0, missed = 0, uncertain = 0
+def appliedCounts = [:].withDefault { 0 }
 lines.drop(1).each { line ->
     def parts = line.split(",").collect { it.trim().replaceAll('^"|"$', '') }
     if (parts.size() <= Math.max(idCol, predCol)) return
     def cell = byId[parts[idCol]]
     if (cell == null) { missed++; return }
-    cell.setPathClass(getPathClass(parts[predCol]))
-    if (probCol >= 0 && parts.size() > probCol) {
-        try {
-            def ml = cell.getMeasurementList()
-            ml.put("prediction_probability", parts[probCol] as double)
-            ml.close()
-        } catch (ignored) { }
-    }
+    // 'applied' when the file has it, the argmax otherwise: a file written before the
+    // confidence floor existed still imports exactly as it used to.
+    def cls = (appliedCol >= 0 && parts.size() > appliedCol && parts[appliedCol]) ?
+            parts[appliedCol] : parts[predCol]
+    cell.setPathClass(getPathClass(cls))
+    appliedCounts[cls]++
+    if (cls == "Uncertain") uncertain++
+    try {
+        def ml = cell.getMeasurementList()
+        // Clear first. A cell re-predicted from a file that no longer carries a column
+        // would otherwise keep the previous run's number, and a stale 0.97 beside a fresh
+        // class is worse than no number at all.
+        ["prediction_probability", "prediction_margin"].each { ml.remove(it) }
+        if (probCol >= 0 && parts.size() > probCol) ml.put("prediction_probability", parts[probCol] as double)
+        if (marginCol >= 0 && parts.size() > marginCol) ml.put("prediction_margin", parts[marginCol] as double)
+        ml.close()
+    } catch (ignored) { }
     applied++
 }
 fireHierarchyUpdate()
 println "Applied ${applied} predictions" + (missed > 0 ? ", ${missed} ids not found in this image" : "")
+appliedCounts.sort { -it.value }.each { cls, n -> println "  ${n}  ${cls}" }
+if (uncertain > 0) {
+    println ""
+    println "${uncertain} cell(s) came back as 'Uncertain': the classifier's best guess was below"
+    println "  the confidence floor, so no cell type was put on them. predictions.csv keeps the"
+    println "  class each WOULD have had, with its probability. These are the ones worth"
+    println "  labelling by hand -- they are where the model is weakest."
+}
+println "Every cell carries prediction_probability" + (marginCol >= 0 ? " and prediction_margin" : "") +
+        " as a measurement."
+println "  Measure > Show detection measurements to sort by it, or Measure > Show measurement"
+println "  maps to colour the cells by how confident the call was."
 println "Cells are now classified -- correct any mistakes by hand, then re-export and retrain."

@@ -179,6 +179,7 @@ under each choice explains what it will do. Your settings are remembered between
 | **Prepare training regions** | You are about to correct outlines to improve the model |
 | **Train model on corrected regions** | Fine-tuning Cellpose on your corrections |
 | **Classify cells: explore** | You have cells but no labels yet, and want to see the types present |
+| **Classify cells: compare models** | You have labels and want to know which classifier to train |
 | **Classify cells: train classifier** | You have labelled cells in *this* image and want a classifier for *this* slide |
 | **Classify cells: train on labelled corpus (all slides)** | You want a classifier that works on slides it has not seen |
 | **Classify cells: predict** | Applying a trained classifier to new cells |
@@ -549,6 +550,25 @@ Untick one to do only the other — useful when you have re-labelled cells and w
 crops without rewriting masks that have not changed. Untick both and it refuses rather than
 reporting a successful export of nothing.
 
+#### Masks of one cell type only
+
+Under the masks tick box is **Only these classes**, with a dropdown of every class in the
+list. Tick it, tick the classes you want, and the masks hold only those cells — still one
+label per cell, so they are still instance masks, just with the other cells left out.
+**(unclassified)** is the last entry, and you will usually want it: most cells in a region
+carry no class, so *Macrophage* on its own means "macrophages and nothing else".
+
+> **These are not Cellpose training data, and the export keeps them apart.** A filtered
+> mask leaves cells in the image that are missing from the mask, which teaches the model
+> that those cells are background — the very thing this export exists to avoid. So
+> filtered masks go to a **`by_class`** subfolder of the masks folder instead, where they
+> cannot overwrite the real ground truth. Use them for counting, area measurements and
+> analysis outside QuPath; leave the box unticked when you are building the corpus.
+
+The log names the classes, says how many objects went into each mask and how many were
+left out, and tells you when a mask came out empty because nothing in that region carries
+one of the classes you picked.
+
 **Ground truth** at the top of the section chooses the target: **Soma (whole cells)** or
 **Nuclei**. Nuclei go to `<masks>/nuclei/train|test`, kept apart from the cell bodies. Nuclei
 carry no cell type, so no crops are written for them and the log says so.
@@ -666,6 +686,58 @@ Before it will run, every crop in the corpus must have been cut the same way; it
 says so otherwise. The fix is to run *Export labelled cells* again on the slides that are out
 of date.
 
+### Which classifier, and the class imbalance
+
+The transformer is fixed — it is never trained. What *is* fitted is a small classifier on
+top of its embeddings, and the Classification section now lets you choose it:
+
+| Classifier type | |
+|---|---|
+| **Logistic regression** *(default)* | Linear. Fast, well-calibrated probabilities, hard to overfit with a few hundred labels |
+| **SVM (RBF)** | Non-linear; often the best on embeddings, but slow above a few thousand labels |
+| **Random forest** | Robust and quick. Its probabilities are vote fractions, so they avoid 0 and 1 |
+| **Gradient boosting** | Strong on tabular data, but slowest here and 1024 dimensions is not where trees shine |
+| **k-nearest neighbours** | No model at all, just similarity. A useful floor |
+| **Neural net (MLP)** | One hidden layer; needs more labels before it pays off |
+
+**Class imbalance** is the second box, and on BAL it matters more than the first. The
+corpus is lopsided — measured here, 11,553 neutrophils against 294 eosinophils, a **39x**
+difference — and a model that never calls the rare type still scores 97% accuracy.
+
+| Class imbalance | |
+|---|---|
+| **Weight rare classes** *(default)* | A rare class counts more in the loss, in proportion to how rare it is. Costs nothing |
+| **Leave the classes as they are** | No correction |
+| **Duplicate rare classes (oversample)** | Copies minority cells until every class matches the largest. Done inside each fold, so the scores stay honest |
+
+Measured on the corpus with logistic regression, 3-fold:
+
+| | accuracy | macro recall | worst class |
+|---|---|---|---|
+| Weight rare classes | 0.974 | **0.856** | **0.556** |
+| Oversample | 0.970 | 0.838 | 0.556 |
+| No correction | 0.975 | 0.821 | 0.481 |
+
+Accuracy calls all three identical. Macro recall — the plain average of the per-class
+recalls, so each cell type counts once however rare — does not. **Read macro recall and
+the worst class, not accuracy.**
+
+### Comparing classifiers before you commit
+
+**Classify cells: compare models** cross-validates every classifier against every
+imbalance setting on the labelled corpus and prints one table ranked by macro recall. It
+saves nothing and changes nothing — it tells you what to put in the two boxes before you
+train. The winning line is repeated at the bottom with the exact settings to pick, and the
+whole table is written to `bal_classify/model_comparison.csv`.
+
+It compares on a stratified sample of 2000 cells, keeping the imbalance, because the slow
+estimators over the whole corpus would take hours and barely change the ranking. Six
+classifiers against three settings on 2000 cells is a few minutes; gradient boosting and
+the SVM are nearly all of it.
+
+> If every row lands within a few thousandths of the others, the choice does not matter
+> here and the run says so. More labels will help more than a different model.
+
 ### Saving and choosing a classifier
 
 The Classification section has **two separate boxes**:
@@ -693,8 +765,40 @@ own work is never quietly replaced by a guess. The tick box *"Re-predict cells I
 by hand (REPLACES those labels)"* overrides that; it is off by default and resets itself
 whenever you leave the task.
 
-Predictions below 0.6 confidence are counted in the log — correcting those first is the
-quickest way to improve the model.
+#### How a class is chosen, and how sure it was
+
+The classifier gives every cell a probability for each class. The rule is then:
+
+1. **The highest probability wins** (argmax).
+2. **Unless it is below the confidence floor** — *Minimum confidence* in the dialog,
+   **0.60** by default — in which case the cell is set to **Uncertain** instead.
+
+So a cell called *Eosinophil* at 0.42 does not become an eosinophil; it becomes Uncertain,
+and you can see at a glance which cells the model could not call. Set the floor to 0 to
+apply every call however unsure. The log states the rule in full each run, so it is never
+a question of remembering what the number meant.
+
+Nothing is thrown away. `bal_classify/predictions.csv` holds, per cell:
+
+| Column | |
+|---|---|
+| `prediction` | the most likely class, floor or no floor |
+| `probability` | how likely, 0 to 1 |
+| `margin` | the top probability minus the runner-up |
+| `applied` | what actually went on the cell — the class, or `Uncertain` |
+| `p_<class>` | the full probability for every class, one column each |
+
+`probability` and `margin` also come back into QuPath as **cell measurements**. *Measure →
+Show detection measurements* sorts by them; *Measure → Show measurement maps* colours the
+cells by them, which is the quickest way to see where on the slide the model is guessing.
+
+The two numbers say different things. A low **probability** means nothing fits. A high
+probability with a small **margin** means two classes fit almost equally — usually two
+types that genuinely look alike, which is worth knowing before you trust the count.
+
+The log also reports how the floor would have done: on a run here, cells above 0.60 were
+95.3% correct, while those below it would have been right only 35% of the time. Correcting
+the Uncertain ones first is the quickest way to improve the model.
 
 *[Screenshot: cells coloured by predicted class in the viewer]*
 
@@ -781,6 +885,9 @@ the lymphocyte/macrophage split visible at a glance.
 | **Classes do not appear in the list** | Run `qupath_setup_classes`, then **save the project**. |
 | **"the corpus holds crops made N different ways"** | Some crops were cut before the crop style changed. Re-run *Export labelled cells* on the slides that are out of date. |
 | **"No classifier at …"** | Nothing has been trained to that path yet, or the name in *Classifier to predict with* is wrong. |
+| **Predict says cells "become the training set"** | Older wording, now fixed. Predict never trains anything — it loads the saved model and applies it. The log says so explicitly. |
+| **Everything came back as `Uncertain`** | The confidence floor is above what this model produces. Random forests in particular rarely exceed 0.8. Lower *Minimum confidence*, or train a logistic regression. |
+| **A filtered mask is missing most of its cells** | That is the class filter doing its job. Those masks live in `by_class/` and are not Cellpose training data — untick *Only these classes* to rebuild the real ground truth. |
 | **Cells stick out past the rectangle I drew** | Correct — that is region padding giving you whole edge cells (section 4). |
 | **The classifier skipped most of my objects** | The image holds a mixture of cell objects and plain detections; it takes cell objects when any exist. Use *Convert selected objects*. |
 

@@ -17,12 +17,16 @@ def BAL_SCRIPTS = new File(balSelf.toString()).getCanonicalFile()
 def F = new File("${BAL_SCRIPTS}/qupath_bal_gui.groovy")
 def stubbed = F.text.replace(".showAndWait()", ".with { Optional.empty() }")
 def prefs = Preferences.userRoot().node("bal_segmentation")
-def tasks = ["Segment cells", "Pair soma + nuclei into cells",
-             "Convert selected objects (annotation <-> detection)", "Prepare training regions",
-             "Train model on corrected regions",
-             "Classify cells: explore (no labels yet)", "Classify cells: train classifier",
-             "Classify cells: train on labelled corpus (all slides)",
-             "Classify cells: predict", "Export labelled cells (segmentation + classifier)"]
+// Read the tasks out of the dialog rather than repeating them here. A hard-coded copy
+// silently stops covering whatever was added since, and then reports that everything
+// passes -- which is how a new task could reach the dialog untested.
+def taskMatch = (F.text =~ /(?s)taskBox\.getItems\(\)\.addAll\((.*?)\)\s*\n/)
+if (!taskMatch.find())
+    throw new IllegalStateException("could not find taskBox.getItems().addAll(...) in the dialog")
+def tasks = (taskMatch.group(1) =~ /"([^"]+)"/).collect { it[1] }
+if (tasks.size() < 10)
+    throw new IllegalStateException("only found ${tasks.size()} task(s): ${tasks}")
+println "tasks taken from the dialog: ${tasks.size()}"
 def models = ["Cellpose cyto3 (whole cells)", "Cellpose cyto2 (whole cells)",
               "Cellpose-SAM (cpsam)", "Custom Cellpose model..."]
 try { Platform.startup({ } as Runnable) } catch (IllegalStateException e) { }

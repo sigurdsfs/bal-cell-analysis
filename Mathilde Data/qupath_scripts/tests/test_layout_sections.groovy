@@ -75,6 +75,9 @@ def EXPECTED = [
         ["Ground truth"],
     "Classify cells: explore (no labels yet)":
         ["Classification"],
+    // Compare reads the corpus crops, so it needs that folder field too.
+    "Classify cells: compare models (which one to use)":
+        ["Classification", "Ground truth"],
     "Classify cells: train classifier":
         ["Classification"],
     // The corpus task reads the crops folder, which lives in the Ground truth section.

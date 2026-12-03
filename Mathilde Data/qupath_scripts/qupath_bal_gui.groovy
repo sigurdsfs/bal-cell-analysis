@@ -22,6 +22,8 @@ import javafx.scene.control.TitledPane
 import javafx.scene.layout.VBox
 import javafx.scene.control.CheckBox
 import javafx.scene.control.ComboBox
+import javafx.scene.control.MenuButton
+import javafx.scene.control.CheckMenuItem
 import javafx.scene.control.Label
 import javafx.scene.control.Separator
 import javafx.scene.control.TextField
@@ -225,6 +227,7 @@ taskBox.getItems().addAll(
         "Prepare training regions",
         "Train model on corrected regions",
         "Classify cells: explore (no labels yet)",
+        "Classify cells: compare models (which one to use)",
         "Classify cells: train classifier",
         "Classify cells: train on labelled corpus (all slides)",
         "Classify cells: predict",
@@ -272,6 +275,69 @@ convertCellsCheck.setSelected(prefs.getBoolean("convertCells", false))
 def convertDesc = new Label()
 convertDesc.setWrapText(true)
 convertDesc.setStyle("-fx-font-size: 11px;")
+
+// WHICH classifier sits on top of the embeddings. The transformer is fixed; this small
+// model is the only part that is fitted, so it is the only part worth comparing.
+def BAL_ESTIMATORS = [
+    "Logistic regression (default)": [arg: "logreg",
+        desc: "Linear on the 1024 embedding dimensions. Fast, well-calibrated\n" +
+              "probabilities, hard to overfit with a few hundred labels."],
+    "SVM (RBF)": [arg: "svm",
+        desc: "Non-linear boundary; often the best of these on embeddings.\n" +
+              "Slow above a few thousand labels, because probabilities need\n" +
+              "an internal refit."],
+    "Random forest": [arg: "rf",
+        desc: "Robust and quick. Its probabilities are vote fractions, so they\n" +
+              "cluster away from 0 and 1 -- expect a lower confidence floor."],
+    "Gradient boosting": [arg: "hgb",
+        desc: "Usually the strongest on tabular data, but 1024 dense dimensions\n" +
+              "is not where trees shine, and it is the slowest to fit here."],
+    "k-nearest neighbours": [arg: "knn",
+        desc: "Pure similarity in embedding space; no model at all. A useful\n" +
+              "floor: if nothing beats it, the embeddings do all the work."],
+    "Neural net (MLP)": [arg: "mlp",
+        desc: "One hidden layer of 256. Needs more labels than the others\n" +
+              "before it pays off."],
+]
+def estimatorBox = new ComboBox<String>()
+estimatorBox.getItems().addAll(BAL_ESTIMATORS.keySet())
+def savedEstimator = prefs.get("estimator", "Logistic regression (default)")
+estimatorBox.getSelectionModel().select(BAL_ESTIMATORS.containsKey(savedEstimator)
+        ? savedEstimator : "Logistic regression (default)")
+def estimatorDesc = new Label()
+estimatorDesc.setWrapText(true)
+estimatorDesc.setStyle("-fx-font-size: 11px;")
+
+// BAL is macrophage- or neutrophil-dominant, so accuracy flatters any model that
+// ignores the rare types. These are the three ways to push back on that.
+def BAL_BALANCES = [
+    "Weight rare classes (default)": [arg: "balanced",
+        desc: "class_weight=balanced: a rare class counts more in the loss, in\n" +
+              "proportion to how rare it is. Costs nothing and usually helps."],
+    "Leave the classes as they are": [arg: "none",
+        desc: "No correction. The model follows the frequencies it was given,\n" +
+              "which on a 39-to-1 corpus means it may never call the rare type."],
+    "Duplicate rare classes (oversample)": [arg: "oversample",
+        desc: "Copies minority rows until every class matches the largest. Done\n" +
+              "inside each fold, so the scores stay honest. The fallback for\n" +
+              "kNN and the neural net, which have no class weights."],
+]
+def balanceBox = new ComboBox<String>()
+balanceBox.getItems().addAll(BAL_BALANCES.keySet())
+def savedBalance = prefs.get("balance", "Weight rare classes (default)")
+balanceBox.getSelectionModel().select(BAL_BALANCES.containsKey(savedBalance)
+        ? savedBalance : "Weight rare classes (default)")
+def balanceDesc = new Label()
+balanceDesc.setWrapText(true)
+balanceDesc.setStyle("-fx-font-size: 11px;")
+
+// The decision rule has two halves: argmax picks the class, this decides whether the
+// winner is convincing enough to put on the cell at all.
+def minConfField = new TextField(prefs.get("minConfidence", "0.60"))
+def minConfDesc = new Label("The rule: the class with the highest probability wins. Below this\n" +
+        "probability the cell is set to Uncertain instead, and predictions.csv\n" +
+        "keeps the class it would have been. 0 applies every call.")
+minConfDesc.setStyle("-fx-font-size: 11px;")
 
 def clustersField = new TextField(prefs.get("clusters", "5"))
 // TWO boxes, because saving and loading are different questions. Training WRITES a file that
@@ -358,6 +424,60 @@ exportSegCheck.setSelected(prefs.getBoolean("exportSeg", true))
 def exportCropsCheck = new CheckBox("Classifier crops (cell-type labels)")
 exportCropsCheck.setSelected(prefs.getBoolean("exportCrops", true))
 
+// Which classes go into the masks. OFF by default, because Cellpose ground truth needs
+// EVERY cell: a mask missing some of them teaches the model that those cells are
+// background. When on, the masks go to a separate by_class folder so they cannot
+// overwrite the real ground truth -- see qupath_export_labels.groovy.
+def segClassFilterCheck = new CheckBox("Only these classes")
+segClassFilterCheck.setSelected(prefs.getBoolean("segClassFilter", false))
+def segClassMenu = new MenuButton()
+def segClassDesc = new Label("Masks hold every cell unless this is ticked. Ticked, they hold\n" +
+        "only the classes you pick -- still one label per cell -- and go to a\n" +
+        "by_class subfolder, because a filtered mask is not Cellpose training data.")
+segClassDesc.setStyle("-fx-font-size: 11px;")
+// The class list belongs to the QuPath WINDOW rather than the project, and an image can
+// carry a class that is not in that list at all -- so take both and merge them.
+def BAL_UNCLASSIFIED = "(unclassified)"
+def segClassNames = []
+try {
+    def g = getQuPath()
+    if (g != null) g.getAvailablePathClasses().each { pc ->
+        def n = pc?.toString()
+        if (n && n != "None" && !(n in ["Training", "Validation"])) segClassNames << n
+    }
+} catch (Throwable ignored) { }
+try {
+    (getAnnotationObjects() + getDetectionObjects()).each { o ->
+        def n = o.getPathClass()?.toString()
+        if (n && !(n in ["Training", "Validation"])) segClassNames << n
+    }
+} catch (Throwable ignored) { }
+// Unclassified last: it is the one entry that is not a cell type, and most cells in a
+// region have no class, so leaving it out would make "Macrophage" mean "macrophages
+// and nothing else" -- rarely what is wanted.
+segClassNames = (segClassNames.unique().sort() + [BAL_UNCLASSIFIED])
+def segClassSaved = (prefs.get("segClasses", "").split(/;/) as List).findAll { it }
+def segClassItems = []
+def segClassSummary = {
+    def picked = segClassItems.findAll { it.isSelected() }.collect { it.getText() }
+    segClassMenu.setText(picked.isEmpty() ? "pick classes..." :
+            (picked.size() <= 2 ? picked.join(", ")
+                                : "${picked.size()} of ${segClassItems.size()} classes"))
+}
+segClassNames.each { name ->
+    def mi = new CheckMenuItem(name)
+    mi.setSelected(name in segClassSaved)
+    mi.selectedProperty().addListener({ obs, was, now -> segClassSummary() }
+            as javafx.beans.value.ChangeListener)
+    segClassItems << mi
+    segClassMenu.getItems().add(mi)
+}
+segClassSummary()
+def segClassRow = new GridPane()
+segClassRow.setHgap(6)
+segClassRow.add(segClassFilterCheck, 0, 0)
+segClassRow.add(segClassMenu, 1, 0)
+
 // Where crops/ and labels.csv go. embed_cells.py reads labels.csv from BESIDE the crops
 // folder, so this names the folder that holds both, not the crops folder itself.
 def cropsDirField = new TextField(prefs.get("cropsDir", ""))
@@ -398,6 +518,7 @@ def syncEnabled = {
     boolean preparing = task == "Prepare training regions"
     boolean training = task == "Train model on corrected regions"
     boolean classifying = task.startsWith("Classify cells")
+    boolean clsCompare = task.contains("compare models")
     boolean clsExplore = task.endsWith("explore (no labels yet)")
     boolean clsTrain = task.endsWith("train classifier")
     boolean clsCorpus = task.endsWith("corpus (all slides)")
@@ -434,6 +555,12 @@ def syncEnabled = {
                          "cells in the open image. This is the one that gives a classifier worth\n" +
                          "applying to a slide it has never seen; one slide's labels only fit that\n" +
                          "slide's staining. Training is always a fresh fit over ALL the labels.")
+    if (clsCompare)
+        taskDesc.setText("Cross-validate every classifier against every way of handling class\n" +
+                         "imbalance, on the labelled corpus, and print one table ranked by macro\n" +
+                         "recall -- the average of the per-class recalls, so a model that never\n" +
+                         "calls eosinophil is punished however many neutrophils it gets right.\n" +
+                         "Saves nothing and changes nothing: it tells you what to train with.")
     if (clsPredict)
         taskDesc.setText("Apply a saved classifier to the cells in this image. Classes you set by\n" +
                          "hand are kept unless you tick the box below. Predictions come back as\n" +
@@ -480,6 +607,9 @@ def syncEnabled = {
     // why that one stays live for training too.
     exportSegCheck.setDisable(!exportLabels)
     exportCropsCheck.setDisable(!exportLabels)
+    segClassFilterCheck.setDisable(!exportLabels || !exportSegCheck.isSelected())
+    segClassMenu.setDisable(!exportLabels || !exportSegCheck.isSelected()
+            || !segClassFilterCheck.isSelected())
     boolean wantSeg = exportSegCheck.isSelected(), wantCrops = exportCropsCheck.isSelected()
     corpusField.setDisable(!(training || (exportLabels && wantSeg)))
     corpusBrowse.setDisable(!(training || (exportLabels && wantSeg)))
@@ -504,6 +634,18 @@ def syncEnabled = {
               "otherwise every detection -- so avoid leaving a mix, or the plain detections\n" +
               "are silently skipped.")
     clustersField.setDisable(!clsExplore)
+    // Which classifier and how to handle imbalance matter wherever one is FITTED or
+    // ranked; the confidence floor matters wherever one produces predictions.
+    boolean fitting = clsTrain || clsCorpus || clsCompare
+    estimatorBox.setDisable(!fitting || clsCompare)
+    balanceBox.setDisable(!fitting || clsCompare)
+    minConfField.setDisable(!(clsTrain || clsCorpus || clsPredict))
+    estimatorDesc.setText(clsCompare
+            ? "Compare tries every one of them, so there is nothing to choose here."
+            : (BAL_ESTIMATORS[estimatorBox.getValue()]?.desc ?: ""))
+    balanceDesc.setText(clsCompare
+            ? "Compare tries all three against every classifier."
+            : (BAL_BALANCES[balanceBox.getValue()]?.desc ?: ""))
     // Each box belongs to one direction: training writes, predicting reads. Showing both as
     // editable would re-create the confusion they were split up to remove.
     boolean saving = clsTrain || clsCorpus
@@ -565,7 +707,7 @@ def syncEnabled = {
     groupRelevant["Fine-tuning"] = training
     // Corpus training reads the crops folder, which lives in this section -- a section
     // nobody claims stays shut, and the field would look missing.
-    groupRelevant["Ground truth"] = training || exportLabels || clsCorpus
+    groupRelevant["Ground truth"] = training || exportLabels || clsCorpus || clsCompare
     groupRelevant["Classification"] = classifying
 
     modelBox.setDisable(classifying || exportLabels || converting)
@@ -737,12 +879,20 @@ addTo(trainGrid, "Checkpoint every N epochs:", saveEveryField)
 def gtGrid = newGrid()
 addTo(gtGrid, "Ground truth:", targetBox)
 wideTo(gtGrid, exportSegCheck)
+wideTo(gtGrid, segClassRow)
+wideTo(gtGrid, segClassDesc)
 addTo(gtGrid, "Masks folder:", corpusRow)
 wideTo(gtGrid, exportCropsCheck)
 addTo(gtGrid, "Classifier data folder:", cropsDirRow)
 
 def clsGrid = newGrid()
 addTo(clsGrid, "Clusters (explore):", clustersField)
+addTo(clsGrid, "Classifier type:", estimatorBox)
+rightTo(clsGrid, estimatorDesc)
+addTo(clsGrid, "Class imbalance:", balanceBox)
+rightTo(clsGrid, balanceDesc)
+addTo(clsGrid, "Minimum confidence:", minConfField)
+rightTo(clsGrid, minConfDesc)
 addTo(clsGrid, "Save classifier as:", classifierOutRow)
 addTo(clsGrid, "Classifier to predict with:", classifierInRow)
 rightTo(clsGrid, reuseCheck)
@@ -939,6 +1089,12 @@ prefs.putBoolean("reuseEmb", reuseCheck.isSelected())
 prefs.put("corpus", corpusField.getText())
 prefs.put("target", targetBox.getValue())
 prefs.putBoolean("exportSeg", exportSegCheck.isSelected())
+prefs.putBoolean("segClassFilter", segClassFilterCheck.isSelected())
+prefs.put("segClasses", segClassItems.findAll { it.isSelected() }
+        .collect { it.getText() }.join(";"))
+prefs.put("estimator", estimatorBox.getValue())
+prefs.put("balance", balanceBox.getValue())
+prefs.put("minConfidence", minConfField.getText())
 prefs.putBoolean("exportCrops", exportCropsCheck.isSelected())
 prefs.put("cropsDir", cropsDirField.getText())
 prefs.putBoolean("nuclei", nucleiCheck.isSelected())
@@ -987,6 +1143,19 @@ if (task.startsWith("Convert selected objects")) {
 if (task.startsWith("Export labelled cells")) {
     BAL_EXPORT_TARGET = targetBox.getValue().startsWith("Nuclei") ? 'NUCLEI' : 'SOMA'
     BAL_EXPORT_SEG = exportSegCheck.isSelected()
+    // Empty means "every cell", which is what Cellpose ground truth needs. A filter
+    // with nothing ticked would mean the same thing by accident, and silently write
+    // full masks into the by_class folder -- so refuse it instead.
+    def segPicked = segClassItems.findAll { it.isSelected() }.collect { it.getText() }
+    if (BAL_EXPORT_SEG && segClassFilterCheck.isSelected() && segPicked.isEmpty()) {
+        Dialogs.showErrorMessage("Export labelled cells",
+                "'Only these classes' is ticked but no class is picked.\n\n" +
+                "Tick the classes you want in the masks, or untick the box to\n" +
+                "export every cell.")
+        return
+    }
+    BAL_SEG_CLASSES = (BAL_EXPORT_SEG && segClassFilterCheck.isSelected())
+            ? segPicked.join(";") : ""
     // Cell-type crops come from soma outlines; a nucleus carries no cell-type class, so the
     // worker reports that rather than writing nothing and calling it success.
     BAL_EXPORT_CROPS = exportCropsCheck.isSelected()
@@ -1028,8 +1197,29 @@ if (task.startsWith("Export labelled cells")) {
 // --- classification tasks: they use the cells already present ----------------
 if (task.startsWith("Classify cells")) {
     BAL_CLASSIFY_MODE = task.endsWith("explore (no labels yet)") ? 'EXPLORE' :
+                        task.contains("compare models") ? 'COMPARE' :
                         task.endsWith("train classifier") ? 'TRAIN' :
                         task.endsWith("corpus (all slides)") ? 'TRAIN_CORPUS' : 'PREDICT'
+    BAL_ESTIMATOR = BAL_ESTIMATORS[estimatorBox.getValue()]?.arg ?: 'logreg'
+    BAL_BALANCE = BAL_BALANCES[balanceBox.getValue()]?.arg ?: 'balanced'
+    // A floor outside 0..1 would send every cell to Uncertain, or none of them, with
+    // nothing in the log to explain it.
+    def minConfText = minConfField.getText()?.trim() ?: "0.60"
+    double minConf
+    try {
+        minConf = minConfText as double
+    } catch (Exception ignored) {
+        Dialogs.showErrorMessage("Classify cells",
+                "'Minimum confidence' is not a number: ${minConfText}")
+        return
+    }
+    if (minConf < 0 || minConf > 1) {
+        Dialogs.showErrorMessage("Classify cells",
+                "'Minimum confidence' is a probability, so it has to be between 0 and 1.\n\n" +
+                "0.60 is the default; 0 applies every call however unsure.")
+        return
+    }
+    BAL_MIN_CONFIDENCE = minConf
     BAL_PREDICT_OVERWRITE = overwriteCheck.isSelected()
     BAL_CLUSTERS = Math.max(2, (clustersField.getText()?.trim() ?: "5") as int)
     BAL_REUSE_EMBEDDINGS = reuseCheck.isSelected()
@@ -1043,6 +1233,8 @@ if (task.startsWith("Classify cells")) {
     // still runs standalone on a single BAL_CLASSIFIER.
     def modelFile = resolveModelPath(BAL_CLASSIFY_MODE == 'PREDICT'
             ? classifierInField.getText() : classifierOutField.getText())
+    // Compare fits nothing it keeps, so neither box applies to it.
+    if (BAL_CLASSIFY_MODE == 'COMPARE') modelFile = null
     if (BAL_CLASSIFY_MODE == 'PREDICT') {
         // Fail here, naming the file, rather than letting Python exit on a missing path --
         // the usual cause is a model that was named but never trained.
@@ -1062,7 +1254,7 @@ if (task.startsWith("Classify cells")) {
             return
         }
         println "Predicting with ${modelFile ?: dflt}"
-    } else if (BAL_CLASSIFY_MODE != 'EXPLORE') {
+    } else if (!(BAL_CLASSIFY_MODE in ['EXPLORE', 'COMPARE'])) {
         if (modelFile != null && modelFile.getParentFile() != null && !modelFile.getParentFile().exists()) {
             Dialogs.showErrorMessage("Classify cells",
                     "The folder for\n${modelFile}\ndoes not exist.\n\n" +

@@ -126,6 +126,23 @@ if (scriptDir == null || !new File(scriptDir, "bal_crops.groovy").exists())
 // Classes that are not cell types and must not become classifier training data.
 def NON_CELL_CLASSES = ["Training", "Validation", "Clump/debris", "Uncertain"] as Set
 
+// --- which classes go into the segmentation masks ---------------------------
+// Empty = every object of the target, which is the default and what Cellpose ground truth
+// needs. Naming classes restricts the MASKS to those classes; the crops are unaffected,
+// since a crop is filed by its own class anyway.
+// UNCLASSIFIED_TOKEN lets unclassified objects be kept alongside named classes -- most
+// cells in a region carry no class, so without it "Macrophage" would mean "macrophages and
+// nothing else", which is rarely what you want for a mask.
+def UNCLASSIFIED_TOKEN = "(unclassified)"
+def SEG_CLASSES = (binding.hasVariable('BAL_SEG_CLASSES') && BAL_SEG_CLASSES?.toString()?.trim()
+        ? BAL_SEG_CLASSES.toString().split(/\s*[;,]\s*/).collect { it.trim() }.findAll { it } : []) as Set
+boolean FILTERING = !SEG_CLASSES.isEmpty()
+def classAllowed = { PathObject o ->
+    if (!FILTERING) return true
+    def c = o.getPathClass()?.toString()
+    (c == null || c.isEmpty()) ? SEG_CLASSES.contains(UNCLASSIFIED_TOKEN) : SEG_CLASSES.contains(c)
+}
+
 def imageData = getCurrentImageData()
 def server = imageData.getServer()
 def imageName = GeneralTools.stripExtension(server.getMetadata().getName()).replaceAll(/[^A-Za-z0-9._#-]/, "_")
@@ -151,6 +168,12 @@ def TARGET = binding.hasVariable('BAL_EXPORT_TARGET') ? BAL_EXPORT_TARGET.toStri
 def NUCLEUS_CLASS = "Nucleus"
 def REGION_CLASSES = ["Training", "Validation"]
 def CORPUS_ROOT = TARGET == 'NUCLEI' ? new File(CORPUS, "nuclei") : CORPUS
+// A class-filtered mask goes in its own folder, and this is not a preference. The patch
+// filename is <tag>_region_N_masks.tif either way, so writing a filtered mask into the
+// corpus would OVERWRITE the full ground truth for that region with one that has most of
+// its cells deleted -- and training on it would teach Cellpose that those cells are
+// background, which is the exact bug this script was written to avoid.
+if (FILTERING) CORPUS_ROOT = new File(CORPUS_ROOT, "by_class")
 
 // A nucleus carries no cell type, so there are no classifier crops to cut from one. Say so
 // rather than reporting "0 crops", which reads like a failure.
@@ -185,19 +208,48 @@ def isTargetObject = { PathObject o ->
     TARGET == 'NUCLEI' ? c == NUCLEUS_CLASS : c != NUCLEUS_CLASS
 }
 
-// The masks must contain EVERY object of the target, classified or not: a cell you called
-// "Macrophage" is still a cell. Only the region rectangles and the other target are left out.
+// By default the masks contain EVERY object of the target, classified or not: a cell you
+// called "Macrophage" is still a cell. Only the region rectangles and the other target are
+// left out. With a class filter they contain only the classes asked for -- still as
+// INSTANCE labels, one number per cell, because that is what Cellpose reads.
+def isMaskObject = { PathObject o -> isTargetObject(o) && classAllowed(o) }
 def labelServer = new LabeledImageServer.Builder(imageData)
         .backgroundLabel(0, ColorTools.BLACK)
         .multichannelOutput(false)
         .useInstanceLabels()
-        .useFilter({ PathObject o -> isTargetObject(o) })
+        .useFilter({ PathObject o -> isMaskObject(o) })
         .build()
 
-double downsample = PIXEL_SIZE_UM / server.getPixelCalibration().getAveragedPixelSizeMicrons()
-if (!(downsample > 0)) downsample = 1.0
+if (FILTERING && SEG) {
+    println "Mask class filter: ${SEG_CLASSES.sort().join(', ')}"
+    println "  Masks go to ${CORPUS_ROOT} -- a separate folder, because a filtered mask is NOT"
+    println "  Cellpose ground truth: every cell left out keeps its pixels in the image while"
+    println "  disappearing from the mask, which trains the model to call those cells"
+    println "  background. Use these for counting and analysis, not for fine-tuning."
+    def known = getAnnotationObjects().findAll { isTargetObject(it) }.collect {
+        it.getPathClass()?.toString() ?: UNCLASSIFIED_TOKEN }.unique()
+    def unmatched = SEG_CLASSES.findAll { !(it in known) }
+    if (unmatched) {
+        println "  NOTE: nothing in this image carries ${unmatched.join(', ')}" +
+                " -- present here: ${known.sort().join(', ')}"
+    }
+}
+
+// An image with no pixel-size metadata gives NaN here, and NaN has to be tested for by
+// name: Groovy's `>` on a Double goes through compareTo, which orders NaN ABOVE every
+// number, so the obvious `if (!(downsample > 0))` lets NaN straight through. The region
+// request is then built with downsample=NaN and every write fails with "No compatible
+// writer found" -- a message that says nothing about pixel sizes.
+double calUm = server.getPixelCalibration().getAveragedPixelSizeMicrons()
+double downsample = PIXEL_SIZE_UM / calUm
+if (Double.isNaN(downsample) || Double.isInfinite(downsample) || downsample <= 0) {
+    downsample = 1.0
+    if (Double.isNaN(calUm))
+        println "This image carries no pixel size, so the masks are written at full resolution."
+}
 
 int segWritten = 0, cropsWritten = 0, paintedTotal = 0
+int maskKept = 0, maskDropped = 0
 def classCounts = [:].withDefault { 0 }
 def labelRows = []
 
@@ -229,8 +281,18 @@ regions.eachWithIndex { region, idx ->
             ImageWriterTools.writeImageRegion(server, request, new File(dir, base + ".tif").getAbsolutePath())
             ImageWriterTools.writeImageRegion(labelServer, request, new File(dir, base + "_masks.tif").getAbsolutePath())
             segWritten++
-            println "  ${isValidation ? 'test ' : 'train'}: ${base}.tif  (${cells.size()} cells, " +
-                    "${cells.count { it.getPathClass() != null }} of them classified)"
+            if (FILTERING) {
+                int kept = cells.count { classAllowed(it) }
+                maskKept += kept
+                maskDropped += cells.size() - kept
+                println "  ${isValidation ? 'test ' : 'train'}: ${base}.tif  (${kept} of " +
+                        "${cells.size()} cells in the mask; ${cells.size() - kept} left out by the class filter)"
+                if (kept == 0)
+                    println "      the mask for this region is EMPTY -- no cell here has one of those classes"
+            } else {
+                println "  ${isValidation ? 'test ' : 'train'}: ${base}.tif  (${cells.size()} cells, " +
+                        "${cells.count { it.getPathClass() != null }} of them classified)"
+            }
         } catch (Exception e) {
             println "  FAILED to write ${base}: ${e.getMessage()}"
         }
@@ -295,6 +357,8 @@ println ""
 println "=== export complete ==="
 if (SEG) {
     println "  segmentation: ${segWritten} ${TARGET.toLowerCase()} region(s) written to ${CORPUS_ROOT}"
+    if (FILTERING)
+        println "    class filter ${SEG_CLASSES.sort().join(', ')}: ${maskKept} object(s) in " + "the masks, ${maskDropped} left out"
     def after = countPairs(CORPUS_ROOT)
     println "    corpus now holds ${after.train} train and ${after.test} test pair(s) " +
             "(was ${before.train} and ${before.test})"

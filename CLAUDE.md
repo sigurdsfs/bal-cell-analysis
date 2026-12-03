@@ -53,6 +53,8 @@ The harnesses live in `Mathilde Data/qupath_scripts/tests/`. Run with:
 | `test_classifier_fields.groovy` | the two classifier boxes: the right one is live per task, never both, and a typed name resolves to a `.joblib` path |
 | `test_default_model.groovy` | the default soma model, and that a **remembered** model does not hide a change to it (needs no project) |
 | `test_portable_paths.groovy` | **the project runs on someone else’s computer**: a checkout somewhere else resolves to itself, a stale override is dropped, and no script names a Windows account (needs no project) |
+| `test_seg_class_filter.groovy` | the mask class filter: only the ticked classes get in, masks stay **instance**-labelled, and a filtered export **cannot overwrite** the real ground truth (builds its own image — needs no project) |
+| `test_predict_confidence.groovy` | the confidence rule on import: `applied` beats `prediction`, both confidence numbers arrive as measurements, and an old predictions.csv still works (builds its own image — needs no project) |
 | `test_notebook_parity.groovy` | **QuPath vs the notebook** on the benchmark region (needs a project) |
 
 **JavaFX initialises headlessly here.** `Platform.startup{}`, then evaluate the GUI script
@@ -156,6 +158,18 @@ files parsed fine on their own. `test_pre_combination.groovy` compiles every pai
   comparison measures that deliberate difference and reports drift that is not there:
   measured 99 cells and 51.9 µm² mean area against the notebook’s 107 and 46.6 (7.5% and
   11.2% out), where padding off gives 106 and 47.4 — 0.9% and 1.7%, everything in tolerance.
+- **`NaN > 0` is TRUE in Groovy.** `>` on a `Double` goes through `compareTo`, which orders
+  NaN above every number, so the natural guard `if (!(downsample > 0)) downsample = 1.0`
+  lets NaN straight through. An image with no pixel-size metadata gives exactly that, the
+  region request is built with `downsample=NaN`, and every write then fails with "No
+  compatible writer found" — a message that mentions neither NaN nor pixel sizes. Test for
+  it by name: `Double.isNaN(x)`. Fixed in `qupath_export_labels.groovy`; the same pattern
+  with `?:` is still in `qupath_cellpose_detection.groovy` and `qupath_tissue_annotation.groovy`,
+  where NaN is truthy and so survives the elvis operator too.
+- **A class-filtered mask must never land in the corpus.** The patch filename does not
+  record the filter, so it would overwrite the full ground truth for that region with one
+  missing most of its cells. `qupath_export_labels.groovy` forces filtered output into
+  `<corpus>/by_class/`, and `test_seg_class_filter.groovy` guards it.
 - **File pickers are on `FileChoosers`, not `Dialogs`.**
 - **A script's own path** is the binding variable `qupath.script.file`.
 - **Saved preferences beat new defaults.** Bump `DEFAULTS_VERSION` in the GUI when a default
@@ -267,6 +281,24 @@ files parsed fine on their own. `test_pre_combination.groovy` compiles every pai
 - Do not name scratch files after stdlib modules (`types.py`, `inspect.py`).
 
 ### The classifier
+
+- **`predict` fits nothing.** It loads the estimator, scaler, class list and confidence
+  floor out of the .joblib. The export step that runs first used to announce that the
+  labelled cells "become the training set" in every mode, which read as though predict
+  retrained on them; that line is now mode-aware.
+- **The decision rule is argmax, then a floor.** Below `BAL_MIN_CONFIDENCE` (0.60) the
+  cell is set to `Uncertain` rather than its best guess. `predictions.csv` carries
+  `prediction` (the argmax), `applied` (what went on the cell), `probability`, `margin`
+  and one `p_<class>` column each; the import honours `applied` when present and falls
+  back to `prediction`, so an older file still loads.
+- **Read macro recall, never accuracy.** The corpus is 39x imbalanced (11,553 neutrophils
+  to 294 eosinophils). Measured with logistic regression, 3-fold: weighting rare classes
+  gives macro recall 0.856 and worst-class 0.556, no correction gives 0.821 and 0.481 —
+  while accuracy is 0.974 against 0.975, i.e. it cannot see the difference at all.
+- **Scaling and oversampling belong INSIDE the cross-validation fold.** Fitting the scaler
+  over every labelled cell first lets each fold’s test cells shape the mean and variance
+  their own features are measured against, and oversampling first puts copies of one cell
+  on both sides of the split. `cross_validate()` in classify_cells.py does both per fold.
 
 - **Phikon-v2 is never trained.** It is a fixed instrument: 128 px crop in, 1024 numbers
   out. What is saved and loaded is the logistic regression on top, with its scaler —
